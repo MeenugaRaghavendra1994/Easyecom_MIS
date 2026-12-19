@@ -77,7 +77,9 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: easyecom_pending_report_id.txt
+          path: |
+            easyecom_jwt_token.json
+            easyecom_pending_report_id.txt
           key: easyecom-report-${{ github.run_id }}
 
       - name: Remove service-account file
