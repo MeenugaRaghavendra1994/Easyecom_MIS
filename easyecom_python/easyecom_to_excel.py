@@ -577,8 +577,26 @@ def main():
 
     session = make_session()
     jwt_token = get_cached_jwt_token(session, api_key, email, password)
+    resumed = (
+        PENDING_REPORT_ID_FILE.is_file()
+        and bool(PENDING_REPORT_ID_FILE.read_text(encoding="utf-8").strip())
+    )
     report_id = get_or_queue_report_id(session, api_key, jwt_token)
-    zip_bytes = download_zip(session, api_key, jwt_token, report_id)
+    try:
+        zip_bytes = download_zip(session, api_key, jwt_token, report_id)
+    except requests.HTTPError as exc:
+        # A saved report ID can expire on the EasyEcom side. If the API
+        # rejects that ID (4xx), drop it and queue one new report.
+        status = exc.response.status_code if exc.response is not None else None
+        if not resumed or status is None or not (400 <= status < 500):
+            raise
+        log.warning(
+            "Saved report ID %s was rejected (HTTP %s); queueing a new report",
+            report_id, status,
+        )
+        PENDING_REPORT_ID_FILE.unlink(missing_ok=True)
+        report_id = get_or_queue_report_id(session, api_key, jwt_token)
+        zip_bytes = download_zip(session, api_key, jwt_token, report_id)
     report_df = read_zip_tables(zip_bytes)
     save_to_bigquery(report_df)
     PENDING_REPORT_ID_FILE.unlink(missing_ok=True)

@@ -2,8 +2,13 @@ name: EasyEcom BigQuery Sync
 
 on:
   schedule:
-    # 11:00 AM IST (GitHub cron uses UTC).
-    - cron: '30 5 * * *'
+    # GitHub cron uses UTC. IST is UTC+5:30.
+    # 03:30 UTC = 09:00 AM IST
+    - cron: '30 3 * * *'
+    # 07:30 UTC = 01:00 PM IST
+    - cron: '30 7 * * *'
+    # 11:30 UTC = 05:00 PM IST
+    - cron: '30 11 * * *'
   workflow_dispatch:
 
 permissions:
@@ -16,7 +21,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
