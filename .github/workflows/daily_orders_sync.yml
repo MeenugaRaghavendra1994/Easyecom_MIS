@@ -66,7 +66,7 @@ jobs:
           EASYECOM_API_KEY: ${{ secrets.EASYECOM_API_KEY }}
           EASYECOM_EMAIL: ${{ secrets.EASYECOM_EMAIL }}
           EASYECOM_PASSWORD: ${{ secrets.EASYECOM_PASSWORD }}
-          BIGQUERY_SERVICE_ACCOUNT_FILE: bigquery_service_account.json
+          BIGQUERY_SERVICE_ACCOUNT_FILE: ${{ github.workspace }}/bigquery_service_account.json
         run: python easyecom_python/easyecom_to_excel.py
 
       - name: Ensure sync state files exist
