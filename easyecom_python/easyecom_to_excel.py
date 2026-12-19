@@ -23,6 +23,7 @@ Run:
     python easyecom_to_excel.py
 """
 
+import base64
 import io
 import json
 import logging
@@ -153,6 +154,19 @@ def get_jwt_token(session: requests.Session, api_key: str,
     return token
 
 
+def get_jwt_expiry(token: str):
+    """Read the exp claim from a JWT. Return None if it has no exp claim."""
+    try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload).decode("utf-8"))
+        exp = float(claims["exp"])
+        return exp if exp > 0 else None
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+
 def get_cached_jwt_token(session: requests.Session, api_key: str,
                          email: str, password: str) -> str:
     try:
@@ -163,21 +177,24 @@ def get_cached_jwt_token(session: requests.Session, api_key: str,
         cached_token = None
         expires_at = 0
 
-    if (
-        isinstance(cached_token, str)
-        and cached_token
-        and expires_at > time.time() + JWT_REFRESH_BUFFER_SECONDS
-    ):
-        log.info("Reusing cached JWT token")
-        return cached_token
-
-    if cached_token:
+    if isinstance(cached_token, str) and cached_token:
+        token_exp = get_jwt_expiry(cached_token)
+        if token_exp is not None:
+            expires_at = min(expires_at, token_exp)
+        if expires_at > time.time() + JWT_REFRESH_BUFFER_SECONDS:
+            log.info("Reusing cached JWT token")
+            return cached_token
         log.info("Cached JWT is expired or near expiry; requesting a new token")
+    else:
+        log.info("No cached JWT token found; requesting a new token")
 
     token = get_jwt_token(session, api_key, email, password)
+    expires_at = get_jwt_expiry(token)
+    if expires_at is None:
+        expires_at = time.time() + JWT_VALIDITY_SECONDS
     cache_data = {
         "token": token,
-        "expires_at": time.time() + JWT_VALIDITY_SECONDS,
+        "expires_at": expires_at,
     }
     try:
         JWT_CACHE_FILE.write_text(json.dumps(cache_data), encoding="utf-8")

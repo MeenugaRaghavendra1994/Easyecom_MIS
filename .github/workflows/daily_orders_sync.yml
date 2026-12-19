@@ -30,11 +30,13 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r easyecom_python/requirements.txt
 
-      - name: Restore pending report state
+      - name: Restore sync state (JWT token and pending report ID)
         id: report-state
         uses: actions/cache/restore@v4
         with:
-          path: easyecom_pending_report_id.txt
+          path: |
+            easyecom_jwt_token.json
+            easyecom_pending_report_id.txt
           key: easyecom-report-${{ github.run_id }}
           restore-keys: |
             easyecom-report-
@@ -67,11 +69,11 @@ jobs:
           BIGQUERY_SERVICE_ACCOUNT_FILE: bigquery_service_account.json
         run: python easyecom_python/easyecom_to_excel.py
 
-      - name: Ensure report state exists
+      - name: Ensure sync state files exist
         if: always()
-        run: touch easyecom_pending_report_id.txt
+        run: touch easyecom_pending_report_id.txt easyecom_jwt_token.json
 
-      - name: Save pending report state
+      - name: Save sync state (JWT token and pending report ID)
         if: always()
         uses: actions/cache/save@v4
         with:
