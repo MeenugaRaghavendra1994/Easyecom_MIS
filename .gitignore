@@ -1,0 +1,11 @@
+﻿.env
+service_account.json
+easyecom_pending_report_id.txt
+easyecom_jwt_token.json
+*.log
+__pycache__/
+*.pyc
+venv/
+.venv/
+bigquery_service_account.json
+.cloud-attachments/
