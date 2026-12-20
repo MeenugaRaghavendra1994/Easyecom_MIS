@@ -31,6 +31,7 @@ columns and formulas as the Working sheet:
 | `order_month` | Month only, full name (for example `October`) |
 | `order_year` | Year only (for example `2026`) |
 | `order_month_date` | First day of the month. Use it to sort the month chart |
+| `data_updated_at` | Time of the last EasyEcom sync (from RAW `Updated_AT`) |
 
 The view reads the RAW table directly. When the daily sync replaces the RAW
 table, the view shows the new data with no extra step.
@@ -61,6 +62,7 @@ Use the exact field names `order_id`, `dispatch_status`, `tat`,
 | `Pending Orders` | `SUM(CASE WHEN dispatch_status = "Pending for Dispatch" THEN 1 ELSE 0 END)` | Number |
 | `Overall SLA` | `SUM(CASE WHEN dispatch_status = "Dispatched" AND tat = "With in TAT" THEN 1 ELSE 0 END) / COUNT_DISTINCT(order_id)` | Percent |
 | `SLA %` | `SUM(CASE WHEN dispatch_status = "Dispatched" AND tat = "With in TAT" THEN 1 ELSE 0 END) / COUNT_DISTINCT(order_id)` | Percent |
+| `Data Updated At` | `MAX(data_updated_at)` | Date & time |
 
 Overall SLA divides by all orders (dispatched + pending), same as the workbook.
 
@@ -75,6 +77,7 @@ Overall SLA divides by all orders (dispatched + pending), same as the workbook.
 | DISPATCHED BEYOND TAT | `Dispatched Beyond TAT` |
 | OVERALL SLA | `Overall SLA` |
 | PENDING ORDERS | `Pending Orders` |
+| DATA UPDATED AT | `Data Updated At` (format: date and time) |
 
 ### Month Wise SLA chart
 

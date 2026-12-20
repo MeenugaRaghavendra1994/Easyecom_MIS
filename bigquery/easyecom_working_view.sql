@@ -22,6 +22,7 @@ WITH raw AS (
     AWB_No,
     SAFE_CAST(Order_Date AS DATETIME) AS order_dt,
     SAFE_CAST(Manifested_At AS DATETIME) AS manifest_dt,
+    SAFE_CAST(Updated_AT AS DATETIME) AS updated_at,
     Courier
   FROM `easyecom-mis-54633.Easyecom_orders.easyecom_orders`
 ),
@@ -86,5 +87,7 @@ SELECT
   -- order_year = year, in its own column.
   FORMAT_DATE('%B', order_date) AS order_month,
   FORMAT_DATE('%Y', order_date) AS order_year,
-  DATETIME_TRUNC(order_dt, MONTH) AS order_month_date
+  DATETIME_TRUNC(order_dt, MONTH) AS order_month_date,
+  -- Time of the last EasyEcom sync (from the RAW table Updated_AT column).
+  (SELECT MAX(updated_at) FROM raw) AS data_updated_at
 FROM bucketed
