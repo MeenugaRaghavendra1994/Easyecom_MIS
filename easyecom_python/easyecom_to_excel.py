@@ -189,7 +189,10 @@ def log_jwt_expiry(token: str) -> None:
     ist = datetime.fromtimestamp(expires_at, ZoneInfo("Asia/Kolkata"))
     log.info("JWT expires at %s IST", ist.strftime("%Y-%m-%d %H:%M:%S"))
     if expires_at <= time.time():
-        log.warning("EasyEcom returned a JWT that is already expired")
+        log.warning(
+            "EasyEcom returned a JWT that is already expired. "
+            "The script will not call the token API again in this run."
+        )
 
 
 def request_new_jwt_token(session: requests.Session, api_key: str,
@@ -201,7 +204,8 @@ def request_new_jwt_token(session: requests.Session, api_key: str,
 
 
 def get_cached_jwt_token(session: requests.Session, api_key: str,
-                         email: str, password: str) -> str:
+                         email: str, password: str):
+    """Return (token, requested_now). requested_now is True if API-1 was called."""
     try:
         cached_data = json.loads(JWT_CACHE_FILE.read_text(encoding="utf-8"))
         cached_token = cached_data.get("token")
@@ -217,16 +221,16 @@ def get_cached_jwt_token(session: requests.Session, api_key: str,
         if expires_at > time.time() + JWT_REFRESH_BUFFER_SECONDS:
             log.info("Reusing cached JWT token")
             log_jwt_expiry(cached_token)
-            return cached_token
+            return cached_token, False
         log.info("Cached JWT is expired or near expiry; requesting a new token")
     else:
         log.info("No cached JWT token found; requesting a new token")
 
-    return request_new_jwt_token(session, api_key, email, password)
+    return request_new_jwt_token(session, api_key, email, password), True
 
 
 class JwtTokenProvider:
-    """Keep the current JWT. Request a new token when EasyEcom rejects it."""
+    """Keep the current JWT. Call the token API at most once per script run."""
 
     def __init__(self, session: requests.Session, api_key: str,
                  email: str, password: str):
@@ -234,13 +238,21 @@ class JwtTokenProvider:
         self.api_key = api_key
         self.email = email
         self.password = password
-        self.token = get_cached_jwt_token(session, api_key, email, password)
+        self.token, self.requested = get_cached_jwt_token(
+            session, api_key, email, password
+        )
 
     def refresh(self) -> str:
-        log.info("Requesting a new JWT token because EasyEcom rejected the old one")
+        if self.requested:
+            raise RuntimeError(
+                "JWT token was already requested once in this run. "
+                "The script stops here to avoid an EasyEcom block on the token API."
+            )
+        log.info("Requesting a new JWT token because EasyEcom rejected the cached one")
         self.token = request_new_jwt_token(
             self.session, self.api_key, self.email, self.password
         )
+        self.requested = True
         return self.token
 
 
@@ -278,12 +290,20 @@ def generate_report(session: requests.Session, api_key: str,
         log.info("API-2 HTTP status: %s", response.status_code)
         log.info("API-2 response: %s", response_excerpt(response))
 
-        if response.status_code == 401 and attempt <= len(retry_delays):
-            log.warning("API-2 rejected the JWT token (HTTP 401); getting a new token")
-            delay = retry_delays[attempt - 1]
-            time.sleep(delay)
-            tokens.refresh()
-            continue
+        if response.status_code == 401:
+            if tokens.requested:
+                # Do not call the token API again in one run; EasyEcom can block it.
+                raise RuntimeError(
+                    "EasyEcom rejected the fresh JWT token (HTTP 401: "
+                    f"{response_excerpt(response, 300)}). The token API was "
+                    "already called once in this run, so the script stops. "
+                    "Run the script again after some time."
+                )
+            if attempt <= len(retry_delays):
+                log.warning("API-2 rejected the cached JWT token (HTTP 401); getting one new token")
+                time.sleep(retry_delays[attempt - 1])
+                tokens.refresh()
+                continue
         break
 
     if response.status_code == 405 and (
@@ -394,8 +414,8 @@ def download_zip(session: requests.Session, api_key: str,
         )
         log.info("API-3 HTTP status: %s", response.status_code)
         log.info("API-3 Content-Type: %s", response.headers.get("Content-Type", ""))
-        if response.status_code == 401 and token_refreshes < 2:
-            log.warning("API-3 rejected the JWT token (HTTP 401); getting a new token")
+        if response.status_code == 401 and not tokens.requested:
+            log.warning("API-3 rejected the cached JWT token (HTTP 401); getting one new token")
             token_refreshes += 1
             tokens.refresh()
             continue
