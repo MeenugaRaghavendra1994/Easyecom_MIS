@@ -31,7 +31,7 @@ columns and formulas as the Working sheet:
 | `order_month` | Month only, full name (for example `October`) |
 | `order_year` | Year only (for example `2026`) |
 | `order_month_date` | First day of the month. Use it to sort the month chart |
-| `data_updated_at` | Time of the last EasyEcom sync (from RAW `Updated_AT`). Type `TIMESTAMP`, so Looker Studio reads it as Date & time |
+| `data_updated_at` | Time of the last EasyEcom sync, in Indian time (from RAW `Updated_AT`). Type `TIMESTAMP`; the value is the Indian clock time, so Looker Studio shows Indian time |
 
 The view reads the RAW table directly. When the daily sync replaces the RAW
 table, the view shows the new data with no extra step.

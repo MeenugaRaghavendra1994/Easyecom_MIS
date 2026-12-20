@@ -89,6 +89,8 @@ SELECT
   FORMAT_DATE('%Y', order_date) AS order_year,
   DATETIME_TRUNC(order_dt, MONTH) AS order_month_date,
   -- Time of the last EasyEcom sync (from the RAW table Updated_AT column).
-  -- TIMESTAMP type: Looker Studio reads it as Date & time.
-  TIMESTAMP((SELECT MAX(updated_at) FROM raw), 'Asia/Kolkata') AS data_updated_at
+  -- RAW Updated_AT is already Indian time (Asia/Kolkata). It is stored here as
+  -- TIMESTAMP without conversion, so Looker Studio shows the Indian time.
+  -- (Looker Studio shows every TIMESTAMP in UTC.)
+  TIMESTAMP((SELECT MAX(updated_at) FROM raw)) AS data_updated_at
 FROM bucketed
