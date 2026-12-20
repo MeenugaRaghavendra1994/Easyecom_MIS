@@ -70,6 +70,9 @@ PENDING_REPORT_ID_FILE = Path("easyecom_pending_report_id.txt")
 JWT_CACHE_FILE = Path("easyecom_jwt_token.json")
 JWT_VALIDITY_SECONDS = 90 * 24 * 60 * 60
 JWT_REFRESH_BUFFER_SECONDS = 5 * 60
+SYNC_STATE_TABLE_ID = (
+    f"{BIGQUERY_PROJECT_ID}.{BIGQUERY_DATASET_ID}.easyecom_sync_state"
+)
 
 MAX_DOWNLOAD_ATTEMPTS = 60
 RETRY_SECONDS = 3
@@ -179,6 +182,7 @@ def save_jwt_cache(token: str) -> None:
         JWT_CACHE_FILE.write_text(json.dumps(cache_data), encoding="utf-8")
     except OSError:
         log.warning("Could not save JWT cache; a new token will be requested next run")
+    save_jwt_to_bigquery(token, expires_at)
 
 
 def log_jwt_expiry(token: str) -> None:
@@ -198,34 +202,45 @@ def log_jwt_expiry(token: str) -> None:
 def request_new_jwt_token(session: requests.Session, api_key: str,
                           email: str, password: str) -> str:
     token = get_jwt_token(session, api_key, email, password)
+    expires_at = get_jwt_expiry(token)
     log_jwt_expiry(token)
+    if expires_at is not None and expires_at <= time.time():
+        log.warning(
+            "The new JWT is already expired; the saved valid token is not replaced"
+        )
+        return token
     save_jwt_cache(token)
     return token
 
 
-def get_cached_jwt_token(session: requests.Session, api_key: str,
-                         email: str, password: str):
-    """Return (token, requested_now). requested_now is True if API-1 was called."""
+def get_saved_jwt_token(session: requests.Session, api_key: str,
+                        email: str, password: str):
+    """Return (token, requested_now). Read the token saved in BigQuery first."""
+    bq_token, bq_expires_at = load_jwt_from_bigquery()
     try:
         cached_data = json.loads(JWT_CACHE_FILE.read_text(encoding="utf-8"))
-        cached_token = cached_data.get("token")
-        expires_at = float(cached_data.get("expires_at", 0))
+        file_token = cached_data.get("token")
+        file_expires_at = float(cached_data.get("expires_at", 0))
     except (OSError, ValueError, TypeError, AttributeError):
-        cached_token = None
-        expires_at = 0
+        file_token = None
+        file_expires_at = 0
 
-    if isinstance(cached_token, str) and cached_token:
-        token_exp = get_jwt_expiry(cached_token)
+    sources = (
+        ("BigQuery", bq_token, bq_expires_at),
+        ("local cache", file_token, file_expires_at),
+    )
+    for source, token, expires_at in sources:
+        if not isinstance(token, str) or not token:
+            continue
+        token_exp = get_jwt_expiry(token)
         if token_exp is not None:
             expires_at = min(expires_at, token_exp)
         if expires_at > time.time() + JWT_REFRESH_BUFFER_SECONDS:
-            log.info("Reusing cached JWT token")
-            log_jwt_expiry(cached_token)
-            return cached_token, False
-        log.info("Cached JWT is expired or near expiry; requesting a new token")
-    else:
-        log.info("No cached JWT token found; requesting a new token")
+            log.info("Reusing saved JWT token from %s", source)
+            log_jwt_expiry(token)
+            return token, False
 
+    log.info("No valid saved JWT token found; requesting one new token")
     return request_new_jwt_token(session, api_key, email, password), True
 
 
@@ -238,7 +253,7 @@ class JwtTokenProvider:
         self.api_key = api_key
         self.email = email
         self.password = password
-        self.token, self.requested = get_cached_jwt_token(
+        self.token, self.requested = get_saved_jwt_token(
             session, api_key, email, password
         )
 
@@ -547,7 +562,7 @@ def sanitize_column_name(name, used_names: set) -> str:
     return cleaned
 
 
-def save_to_bigquery(df: pd.DataFrame):
+def get_bigquery_client() -> bigquery.Client:
     credentials_path = Path(BIGQUERY_SERVICE_ACCOUNT_FILE).expanduser()
     if not credentials_path.is_absolute():
         credentials_path = Path(__file__).resolve().parent / credentials_path
@@ -556,7 +571,80 @@ def save_to_bigquery(df: pd.DataFrame):
             "BigQuery service-account JSON file not found: "
             f"{credentials_path}. Set BIGQUERY_SERVICE_ACCOUNT_FILE."
         )
+    credentials = service_account.Credentials.from_service_account_file(
+        str(credentials_path)
+    )
+    return bigquery.Client(
+        project=BIGQUERY_PROJECT_ID,
+        credentials=credentials,
+        location=BIGQUERY_LOCATION,
+    )
 
+
+def load_jwt_from_bigquery():
+    """Return (token, expires_at) saved in BigQuery, or (None, 0)."""
+    try:
+        client = get_bigquery_client()
+        query = (
+            f"SELECT jwt_token, expires_at FROM `{SYNC_STATE_TABLE_ID}` "
+            "ORDER BY updated_at DESC LIMIT 1"
+        )
+        rows = list(client.query(query, location=BIGQUERY_LOCATION).result())
+    except Exception as exc:
+        log.info("Could not read JWT token from BigQuery: %s", type(exc).__name__)
+        return None, 0
+    if not rows:
+        return None, 0
+    row = rows[0]
+    token = row.get("jwt_token") or ""
+    try:
+        expires_at = float(row.get("expires_at") or 0)
+    except (TypeError, ValueError):
+        expires_at = 0
+    if not token:
+        return None, 0
+    return token, expires_at
+
+
+def save_jwt_to_bigquery(token: str, expires_at: float) -> None:
+    """Save the JWT token in the BigQuery state table (one row, replaced)."""
+    schema = [
+        bigquery.SchemaField("jwt_token", "STRING"),
+        bigquery.SchemaField("expires_at", "STRING"),
+        bigquery.SchemaField("updated_at", "STRING"),
+    ]
+    row = {
+        "jwt_token": token,
+        "expires_at": str(expires_at),
+        "updated_at": datetime.now(ZoneInfo("Asia/Kolkata")).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        ),
+    }
+    try:
+        client = get_bigquery_client()
+        try:
+            client.get_table(SYNC_STATE_TABLE_ID)
+        except NotFound:
+            log.info("Creating BigQuery state table %s", SYNC_STATE_TABLE_ID)
+            client.create_table(bigquery.Table(SYNC_STATE_TABLE_ID, schema=schema))
+        job_config = bigquery.LoadJobConfig(
+            schema=schema,
+            source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
+            write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
+        )
+        job = client.load_table_from_json(
+            [row], SYNC_STATE_TABLE_ID, job_config=job_config,
+            location=BIGQUERY_LOCATION,
+        )
+        job.result()
+        log.info("JWT token saved in BigQuery table %s", SYNC_STATE_TABLE_ID)
+    except Exception as exc:
+        log.warning(
+            "Could not save JWT token in BigQuery: %s", type(exc).__name__
+        )
+
+
+def save_to_bigquery(df: pd.DataFrame):
     selected_column_indexes = [4, 6, 10, 11, 13, 20, 22, 26, 27, 28, 31, 32, 36, 37]
     if df.shape[1] <= max(selected_column_indexes):
         raise RuntimeError(
@@ -600,14 +688,7 @@ def save_to_bigquery(df: pd.DataFrame):
         len(df), len(rows), len(headers),
     )
 
-    credentials = service_account.Credentials.from_service_account_file(
-        str(credentials_path)
-    )
-    client = bigquery.Client(
-        project=BIGQUERY_PROJECT_ID,
-        credentials=credentials,
-        location=BIGQUERY_LOCATION,
-    )
+    client = get_bigquery_client()
 
     try:
         client.get_table(table_id)
