@@ -82,7 +82,9 @@ SELECT
   courier_partner,
   CAST(NULL AS STRING) AS quantity,
   -- Helpers for Looker Studio filters and charts.
-  FORMAT_DATE('%Y-%m', order_date) AS order_month,
-  FORMAT_DATE('%b %Y', order_date) AS order_month_name,
+  -- order_month = month only (full name, like the workbook).
+  -- order_year = year, in its own column.
+  FORMAT_DATE('%B', order_date) AS order_month,
+  FORMAT_DATE('%Y', order_date) AS order_year,
   DATETIME_TRUNC(order_dt, MONTH) AS order_month_date
 FROM bucketed

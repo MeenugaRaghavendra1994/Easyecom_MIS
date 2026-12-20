@@ -28,7 +28,9 @@ columns and formulas as the Working sheet:
 | `tat` | `With in TAT` if hours < 24, else `Beyond TAT` |
 | `dispatch_status` | `Dispatched` if Order Status = Shipped, else `Pending for Dispatch` |
 | `ageing_days` | Days from Order Date to today (Asia/Kolkata) |
-| `order_month`, `order_month_name`, `order_month_date` | Helpers for month charts |
+| `order_month` | Month only, full name (for example `October`) |
+| `order_year` | Year only (for example `2026`) |
+| `order_month_date` | First day of the month. Use it to sort the month chart |
 
 The view reads the RAW table directly. When the daily sync replaces the RAW
 table, the view shows the new data with no extra step.
@@ -49,7 +51,7 @@ To recreate the view in BigQuery, open BigQuery Studio and run the SQL in
 
 In the data source, click **Add a field** for each formula below.
 Use the exact field names `order_id`, `dispatch_status`, `tat`,
-`order_date`, `order_month_name`, `ageing_days`.
+`order_date`, `order_month`, `order_year`, `ageing_days`.
 
 | Field name | Formula | Type |
 | --- | --- | --- |
@@ -77,9 +79,10 @@ Overall SLA divides by all orders (dispatched + pending), same as the workbook.
 ### Month Wise SLA chart
 
 - Chart type: **Bar chart** (or 3 scorecards with a date range filter).
-- Dimension: `order_month_name` (or `order_month_date` for a time axis).
+- Dimension: `order_month` (month full name only).
+- Add `order_year` as a filter or as a second dimension when the report has more than one year.
 - Metric: `SLA %`.
-- Sort by `order_month_date` ascending.
+- Sort by `order_month_date` ascending. Do not sort by `order_month`, because Looker Studio sorts month names by alphabet.
 - This shows October, November, December values like the workbook.
 
 ### ORDERS DISPATCH SLA table (left table)
