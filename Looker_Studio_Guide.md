@@ -31,7 +31,7 @@ columns and formulas as the Working sheet:
 | `order_month` | Month only, full name (for example `October`) |
 | `order_year` | Year only (for example `2026`) |
 | `order_month_date` | First day of the month. Use it to sort the month chart |
-| `data_updated_at` | Time of the last EasyEcom sync (from RAW `Updated_AT`) |
+| `data_updated_at` | Time of the last EasyEcom sync (from RAW `Updated_AT`). Type `TIMESTAMP`, so Looker Studio reads it as Date & time |
 
 The view reads the RAW table directly. When the daily sync replaces the RAW
 table, the view shows the new data with no extra step.
@@ -77,7 +77,7 @@ Overall SLA divides by all orders (dispatched + pending), same as the workbook.
 | DISPATCHED BEYOND TAT | `Dispatched Beyond TAT` |
 | OVERALL SLA | `Overall SLA` |
 | PENDING ORDERS | `Pending Orders` |
-| DATA UPDATED AT | `Data Updated At` (format: date and time) |
+| DATA UPDATED AT | `Data Updated At` (type: Date & time) |
 
 ### Month Wise SLA chart
 
