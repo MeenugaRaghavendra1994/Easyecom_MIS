@@ -167,6 +167,39 @@ def get_jwt_expiry(token: str):
     except (ValueError, TypeError, KeyError, AttributeError):
         return None
 
+def save_jwt_cache(token: str) -> None:
+    expires_at = get_jwt_expiry(token)
+    if expires_at is None:
+        expires_at = time.time() + JWT_VALIDITY_SECONDS
+    cache_data = {
+        "token": token,
+        "expires_at": expires_at,
+    }
+    try:
+        JWT_CACHE_FILE.write_text(json.dumps(cache_data), encoding="utf-8")
+    except OSError:
+        log.warning("Could not save JWT cache; a new token will be requested next run")
+
+
+def log_jwt_expiry(token: str) -> None:
+    expires_at = get_jwt_expiry(token)
+    if expires_at is None:
+        log.info("JWT has no exp claim")
+        return
+    ist = datetime.fromtimestamp(expires_at, ZoneInfo("Asia/Kolkata"))
+    log.info("JWT expires at %s IST", ist.strftime("%Y-%m-%d %H:%M:%S"))
+    if expires_at <= time.time():
+        log.warning("EasyEcom returned a JWT that is already expired")
+
+
+def request_new_jwt_token(session: requests.Session, api_key: str,
+                          email: str, password: str) -> str:
+    token = get_jwt_token(session, api_key, email, password)
+    log_jwt_expiry(token)
+    save_jwt_cache(token)
+    return token
+
+
 def get_cached_jwt_token(session: requests.Session, api_key: str,
                          email: str, password: str) -> str:
     try:
@@ -183,28 +216,36 @@ def get_cached_jwt_token(session: requests.Session, api_key: str,
             expires_at = min(expires_at, token_exp)
         if expires_at > time.time() + JWT_REFRESH_BUFFER_SECONDS:
             log.info("Reusing cached JWT token")
+            log_jwt_expiry(cached_token)
             return cached_token
         log.info("Cached JWT is expired or near expiry; requesting a new token")
     else:
         log.info("No cached JWT token found; requesting a new token")
 
-    token = get_jwt_token(session, api_key, email, password)
-    expires_at = get_jwt_expiry(token)
-    if expires_at is None:
-        expires_at = time.time() + JWT_VALIDITY_SECONDS
-    cache_data = {
-        "token": token,
-        "expires_at": expires_at,
-    }
-    try:
-        JWT_CACHE_FILE.write_text(json.dumps(cache_data), encoding="utf-8")
-    except OSError:
-        log.warning("Could not save JWT cache; a new token will be requested next run")
-    return token
+    return request_new_jwt_token(session, api_key, email, password)
+
+
+class JwtTokenProvider:
+    """Keep the current JWT. Request a new token when EasyEcom rejects it."""
+
+    def __init__(self, session: requests.Session, api_key: str,
+                 email: str, password: str):
+        self.session = session
+        self.api_key = api_key
+        self.email = email
+        self.password = password
+        self.token = get_cached_jwt_token(session, api_key, email, password)
+
+    def refresh(self) -> str:
+        log.info("Requesting a new JWT token because EasyEcom rejected the old one")
+        self.token = request_new_jwt_token(
+            self.session, self.api_key, self.email, self.password
+        )
+        return self.token
 
 
 def generate_report(session: requests.Session, api_key: str,
-                    jwt_token: str) -> dict:
+                    tokens: JwtTokenProvider) -> dict:
     log.info("STEP 2: Queueing MINI_SALES_REPORT")
     payload = {
         "reportType": REPORT_TYPE,
@@ -216,23 +257,34 @@ def generate_report(session: requests.Session, api_key: str,
             "endDate": END_DATE,
         },
     }
-    headers = {
-        "x-api-key": api_key,
-        "Authorization": f"Bearer {jwt_token}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    log.info("API-2 request URL: %s", REPORT_QUEUE_URL)
-    log.info("API-2 request payload: %s", json.dumps(payload))
-    log.info("API-2 Authorization: Bearer JWT returned by API-1")
-    response = session.post(
-        REPORT_QUEUE_URL,
-        headers=headers,
-        json=payload,
-        timeout=REQUEST_TIMEOUT,
-    )
-    log.info("API-2 HTTP status: %s", response.status_code)
-    log.info("API-2 response: %s", response_excerpt(response))
+    retry_delays = (RETRY_SECONDS, 10)
+    response = None
+    for attempt in range(1, len(retry_delays) + 2):
+        headers = {
+            "x-api-key": api_key,
+            "Authorization": f"Bearer {tokens.token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        log.info("API-2 request URL: %s", REPORT_QUEUE_URL)
+        log.info("API-2 request payload: %s", json.dumps(payload))
+        log.info("API-2 Authorization: Bearer JWT returned by API-1 (attempt %s)", attempt)
+        response = session.post(
+            REPORT_QUEUE_URL,
+            headers=headers,
+            json=payload,
+            timeout=REQUEST_TIMEOUT,
+        )
+        log.info("API-2 HTTP status: %s", response.status_code)
+        log.info("API-2 response: %s", response_excerpt(response))
+
+        if response.status_code == 401 and attempt <= len(retry_delays):
+            log.warning("API-2 rejected the JWT token (HTTP 401); getting a new token")
+            delay = retry_delays[attempt - 1]
+            time.sleep(delay)
+            tokens.refresh()
+            continue
+        break
 
     if response.status_code == 405 and (
         "human verification" in response.text.lower()
@@ -282,14 +334,14 @@ def get_report_id(report_response: dict) -> str:
 
 
 def get_or_queue_report_id(session: requests.Session, api_key: str,
-                           jwt_token: str) -> str:
+                           tokens: JwtTokenProvider) -> str:
     if PENDING_REPORT_ID_FILE.is_file():
         report_id = PENDING_REPORT_ID_FILE.read_text(encoding="utf-8").strip()
         if report_id:
             log.info("Resuming existing report ID: %s", report_id)
             return report_id
 
-    report_response = generate_report(session, api_key, jwt_token)
+    report_response = generate_report(session, api_key, tokens)
     report_id = get_report_id(report_response)
     PENDING_REPORT_ID_FILE.write_text(report_id, encoding="utf-8")
     return report_id
@@ -321,17 +373,18 @@ def is_zip_bytes(content: bytes) -> bool:
 
 
 def download_zip(session: requests.Session, api_key: str,
-                 jwt_token: str, report_id: str) -> bytes:
+                 tokens: JwtTokenProvider, report_id: str) -> bytes:
     log.info("STEP 3: Downloading report ID %s", report_id)
     url = f"{REPORT_DOWNLOAD_URL}?reportId={report_id}"
-    headers = {
-        "x-api-key": api_key,
-        "Authorization": f"Bearer {jwt_token}",
-        "Accept": "*/*",
-    }
 
     wait_seconds = RETRY_SECONDS
+    token_refreshes = 0
     for attempt in range(1, MAX_DOWNLOAD_ATTEMPTS + 1):
+        headers = {
+            "x-api-key": api_key,
+            "Authorization": f"Bearer {tokens.token}",
+            "Accept": "*/*",
+        }
         log.info("API-3 download attempt %s/%s", attempt, MAX_DOWNLOAD_ATTEMPTS)
         response = session.get(
             url,
@@ -341,6 +394,11 @@ def download_zip(session: requests.Session, api_key: str,
         )
         log.info("API-3 HTTP status: %s", response.status_code)
         log.info("API-3 Content-Type: %s", response.headers.get("Content-Type", ""))
+        if response.status_code == 401 and token_refreshes < 2:
+            log.warning("API-3 rejected the JWT token (HTTP 401); getting a new token")
+            token_refreshes += 1
+            tokens.refresh()
+            continue
         response.raise_for_status()
 
         if is_zip_bytes(response.content):
@@ -576,14 +634,14 @@ def main():
     password = required_env("EASYECOM_PASSWORD")
 
     session = make_session()
-    jwt_token = get_cached_jwt_token(session, api_key, email, password)
+    tokens = JwtTokenProvider(session, api_key, email, password)
     resumed = (
         PENDING_REPORT_ID_FILE.is_file()
         and bool(PENDING_REPORT_ID_FILE.read_text(encoding="utf-8").strip())
     )
-    report_id = get_or_queue_report_id(session, api_key, jwt_token)
+    report_id = get_or_queue_report_id(session, api_key, tokens)
     try:
-        zip_bytes = download_zip(session, api_key, jwt_token, report_id)
+        zip_bytes = download_zip(session, api_key, tokens, report_id)
     except requests.HTTPError as exc:
         # A saved report ID can expire on the EasyEcom side. If the API
         # rejects that ID (4xx), drop it and queue one new report.
@@ -595,8 +653,8 @@ def main():
             report_id, status,
         )
         PENDING_REPORT_ID_FILE.unlink(missing_ok=True)
-        report_id = get_or_queue_report_id(session, api_key, jwt_token)
-        zip_bytes = download_zip(session, api_key, jwt_token, report_id)
+        report_id = get_or_queue_report_id(session, api_key, tokens)
+        zip_bytes = download_zip(session, api_key, tokens, report_id)
     report_df = read_zip_tables(zip_bytes)
     save_to_bigquery(report_df)
     PENDING_REPORT_ID_FILE.unlink(missing_ok=True)
