@@ -238,6 +238,15 @@ def get_saved_jwt_token(session: requests.Session, api_key: str,
         if expires_at > time.time() + JWT_REFRESH_BUFFER_SECONDS:
             log.info("Reusing saved JWT token from %s", source)
             log_jwt_expiry(token)
+            if source != "BigQuery":
+                # Keep BigQuery in sync so GitHub Actions uses this valid token.
+                bq_exp = get_jwt_expiry(bq_token) if bq_token else None
+                if bq_exp is None:
+                    bq_exp = bq_expires_at
+                bq_valid = bq_exp > time.time() + JWT_REFRESH_BUFFER_SECONDS
+                if not bq_valid or bq_token != token:
+                    save_jwt_to_bigquery(token, expires_at)
+                    log.info("Saved the valid JWT token from %s to BigQuery", source)
             return token, False
 
     log.info("No valid saved JWT token found; requesting one new token")
